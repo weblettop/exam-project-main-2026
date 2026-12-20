@@ -8,6 +8,7 @@ const controller = require('../socketInit');
 const userQueries = require('./queries/userQueries');
 const bankQueries = require('./queries/bankQueries');
 const ratingQueries = require('./queries/ratingQueries');
+const BankDeclineError = require('../errors/BankDeclineError');
 
 module.exports.login = async (req, res, next) => {
   try {
@@ -65,7 +66,7 @@ module.exports.registration = async (req, res, next) => {
   }
 };
 
-function getQuery (offerId, userId, mark, isFirst, transaction) {
+function getQuery(offerId, userId, mark, isFirst, transaction) {
   const getCreateQuery = () =>
     ratingQueries.createRating(
       {
@@ -122,6 +123,20 @@ module.exports.payment = async (req, res, next) => {
   let transaction;
   try {
     transaction = await bd.sequelize.transaction();
+    // Баг 6 (частина 2): картка оплати має належати поточному customer'у.
+    // Перевірка до списання, у тій самій транзакції.
+    const payerCard = await bankQueries.findBank(
+      {
+        cardNumber: req.body.number.replace(/ /g, ''),
+        expiry: req.body.expiry,
+        cvc: req.body.cvc,
+      },
+      transaction
+    );
+    if (!payerCard || payerCard.userId !== req.tokenData.userId) {
+      throw new BankDeclineError('Card does not belong to this user');
+    }
+
     await bankQueries.updateBankBalance(
       {
         balance: bd.sequelize.literal(`
@@ -132,8 +147,8 @@ module.exports.payment = async (req, res, next) => {
             )}' AND "cvc"='${req.body.cvc}' AND "expiry"='${req.body.expiry}'
                 THEN "balance"-${req.body.price}
             WHEN "cardNumber"='${CONSTANTS.SQUADHELP_BANK_NUMBER}' AND "cvc"='${
-          CONSTANTS.SQUADHELP_BANK_CVC
-        }' AND "expiry"='${CONSTANTS.SQUADHELP_BANK_EXPIRY}'
+              CONSTANTS.SQUADHELP_BANK_CVC
+            }' AND "expiry"='${CONSTANTS.SQUADHELP_BANK_EXPIRY}'
                 THEN "balance"+${req.body.price} END
         `),
       },
@@ -199,6 +214,21 @@ module.exports.cashout = async (req, res, next) => {
   let transaction;
   try {
     transaction = await bd.sequelize.transaction();
+
+    // Баг 6 (частина 2): вивід коштів дозволено лише на картку поточного creator'а.
+    // Перевірка до списання, у тій самій транзакції.
+    const payoutCard = await bankQueries.findBank(
+      {
+        cardNumber: req.body.number.replace(/ /g, ''),
+        expiry: req.body.expiry,
+        cvc: req.body.cvc,
+      },
+      transaction
+    );
+    if (!payoutCard || payoutCard.userId !== req.tokenData.userId) {
+      throw new BankDeclineError('Card does not belong to this user');
+    }
+
     const updatedUser = await userQueries.updateUser(
       { balance: bd.sequelize.literal('balance - ' + req.body.sum) },
       req.tokenData.userId,
@@ -211,14 +241,14 @@ module.exports.cashout = async (req, res, next) => {
                   / /g,
                   ''
                 )}' AND "expiry"='${req.body.expiry}' AND "cvc"='${
-          req.body.cvc
-        }'
+                  req.body.cvc
+                }'
                     THEN "balance"+${req.body.sum}
                 WHEN "cardNumber"='${
                   CONSTANTS.SQUADHELP_BANK_NUMBER
                 }' AND "expiry"='${
-          CONSTANTS.SQUADHELP_BANK_EXPIRY
-        }' AND "cvc"='${CONSTANTS.SQUADHELP_BANK_CVC}'
+                  CONSTANTS.SQUADHELP_BANK_EXPIRY
+                }' AND "cvc"='${CONSTANTS.SQUADHELP_BANK_CVC}'
                     THEN "balance"-${req.body.sum}
                  END
                 `),

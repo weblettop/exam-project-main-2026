@@ -11,3 +11,11 @@ module.exports.updateBankBalance = async (data, predicate, transaction) => {
     throw new BankDeclineError('Bank decline transaction');
   }
 };
+
+module.exports.findBank = async (predicate, transaction) => {
+  return bd.Banks.findOne({
+    where: predicate,
+    raw: true,
+    transaction,
+  });
+};
